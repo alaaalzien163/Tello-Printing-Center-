@@ -146,6 +146,24 @@ describe("POST /api/public/print-requests", () => {
     });
   });
 
+  it("passes a deferred cleanup scheduler to the service", async () => {
+    initiatePrintRequest.mockResolvedValue({
+      ok: true,
+      requestId: "22222222-2222-4222-8222-222222222222",
+      requestNumber: "1001",
+      status: "pending",
+      uploads: [],
+    });
+
+    const response = await submit();
+
+    expect(response.status).toBe(200);
+    expect(initiatePrintRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ afterResponse: expect.any(Function) }),
+    );
+  });
+
   it("returns 503 NOT_CONFIGURED and names the missing rate-limit secret in production", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("PRINT_REQUEST_RATE_LIMIT_SECRET", "");

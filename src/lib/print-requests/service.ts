@@ -65,10 +65,20 @@ export interface InitiateFailure {
 
 export type InitiateResult = InitiateSuccess | InitiateFailure;
 
+export type AfterResponseScheduler = (
+  task: () => void | Promise<void>,
+) => void;
+
 export interface InitiateContext {
   clientHash: string;
   /** Correlates every log line produced while handling one HTTP request. */
   correlationId?: string;
+  /**
+   * Schedules best-effort abandoned-request cleanup after the response is sent.
+   * Route Handlers pass Next.js `after`; other callers may omit it to keep the
+   * cleanup running inline once the request has been created.
+   */
+  afterResponse?: AfterResponseScheduler;
 }
 
 export interface ServiceDependencies {
@@ -76,6 +86,11 @@ export interface ServiceDependencies {
   now?: () => Date;
   /** Correlates every log line produced while handling one HTTP request. */
   correlationId?: string;
+  /**
+   * Optional scheduler for callers that cannot add it to the request context.
+   * `InitiateContext.afterResponse` takes precedence when both are provided.
+   */
+  afterResponse?: AfterResponseScheduler;
 }
 
 interface RequestRow {
@@ -441,16 +456,6 @@ export async function initiatePrintRequest(
     });
   }
 
-  try {
-    await cleanupAbandonedPrintRequests(
-      supabase,
-      dependencies.now?.() ?? new Date(),
-      correlationId,
-    );
-  } catch (error) {
-    log("abandoned cleanup skipped", error, correlationId);
-  }
-
   const status: "pending" | "uploading" =
     values.files.length === 0 ? "pending" : "uploading";
   const totalBytes = values.files.reduce((sum, file) => sum + file.size, 0);
@@ -525,6 +530,35 @@ export async function initiatePrintRequest(
       token: signed.token,
       signedUrl: signed.signedUrl,
     });
+  }
+
+  const runAbandonedCleanup = async (): Promise<void> => {
+    try {
+      await cleanupAbandonedPrintRequests(
+        supabase,
+        dependencies.now?.() ?? new Date(),
+        correlationId,
+      );
+    } catch (error) {
+      log("abandoned cleanup skipped", error, correlationId);
+    }
+  };
+
+  const scheduleAfterResponse =
+    context.afterResponse ?? dependencies.afterResponse;
+
+  try {
+    if (scheduleAfterResponse) {
+      // The Route Handler defers this work until Next.js has sent the response.
+      scheduleAfterResponse(runAbandonedCleanup);
+    } else {
+      // Callers without a scheduler keep the previous best-effort cleanup;
+      // omitting the callback must not silently disable it.
+      await runAbandonedCleanup();
+    }
+  } catch (error) {
+    // Scheduling is best effort and must never fail an already-created request.
+    log("abandoned cleanup scheduling failed", error, correlationId);
   }
 
   return {

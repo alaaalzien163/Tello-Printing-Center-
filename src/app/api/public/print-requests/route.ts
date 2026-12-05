@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import {
   getClientIp,
@@ -88,6 +88,7 @@ export async function POST(request: Request) {
   const result = await initiatePrintRequest(body, {
     clientHash: hashClientIp(clientIpAddress, secret),
     correlationId,
+    afterResponse: after,
   });
 
   if (!result.ok) {
