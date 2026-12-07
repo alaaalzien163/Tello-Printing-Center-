@@ -85,6 +85,39 @@ afterEach(() => {
 });
 
 describe("initiatePrintRequest", () => {
+  function createCleanupTrackingSupabase(onCleanupLookup: () => void) {
+    return {
+      from: (table: string) => {
+        const builder = query(
+          { data: null, error: null },
+          undefined,
+          undefined,
+          table === "print_requests"
+            ? {
+                data: { id: requestId, request_number: 1009, status: "pending" },
+                error: null,
+              }
+            : undefined,
+        );
+
+        if (table === "print_requests") {
+          // Only abandoned-request cleanup filters on `created_at` with `.lt`.
+          builder.lt = () => {
+            onCleanupLookup();
+            return builder;
+          };
+        }
+
+        return builder;
+      },
+      rpc: vi.fn().mockResolvedValue({
+        data: [{ allowed: true, remaining: 2, retry_after_seconds: 0 }],
+        error: null,
+      }),
+      storage: { from: vi.fn() },
+    };
+  }
+
   it("rejects invalid payloads before touching storage", async () => {
     const supabase = { from: vi.fn(), rpc: vi.fn(), storage: { from: vi.fn() } };
     const result = await initiatePrintRequest(
@@ -356,6 +389,71 @@ describe("initiatePrintRequest", () => {
       p_max_requests: 3,
       p_window_seconds: 900,
     });
+  });
+
+  it("schedules abandoned cleanup without running it before the scheduler executes", async () => {
+    let cleanupLookups = 0;
+    const supabase = createCleanupTrackingSupabase(() => {
+      cleanupLookups += 1;
+    });
+    const scheduled: Array<() => void | Promise<void>> = [];
+
+    const result = await initiatePrintRequest(
+      validInput,
+      {
+        clientHash: "a".repeat(64),
+        afterResponse: (task) => scheduled.push(task),
+      },
+      { supabase: supabase as unknown as SupabaseClient },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(scheduled).toHaveLength(1);
+    // Deferred: the service must not start cleanup on the request path.
+    expect(cleanupLookups).toBe(0);
+
+    await scheduled[0]?.();
+
+    expect(cleanupLookups).toBe(1);
+  });
+
+  it("still runs cleanup for callers that do not provide a scheduler", async () => {
+    let cleanupLookups = 0;
+    const supabase = createCleanupTrackingSupabase(() => {
+      cleanupLookups += 1;
+    });
+
+    const result = await initiatePrintRequest(
+      validInput,
+      { clientHash: "a".repeat(64) },
+      { supabase: supabase as unknown as SupabaseClient },
+    );
+
+    expect(result.ok).toBe(true);
+    // Omitting the scheduler must not silently disable cleanup.
+    expect(cleanupLookups).toBe(1);
+  });
+
+  it("keeps a created request successful when scheduling cleanup throws", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const supabase = createCleanupTrackingSupabase(() => {});
+
+    const result = await initiatePrintRequest(
+      validInput,
+      {
+        clientHash: "a".repeat(64),
+        afterResponse: () => {
+          throw new Error("scheduler unavailable");
+        },
+      },
+      { supabase: supabase as unknown as SupabaseClient },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(error).toHaveBeenCalledWith(
+      "[print-requests] abandoned cleanup scheduling failed",
+      expect.objectContaining({ message: "scheduler unavailable" }),
+    );
   });
 
   it("returns 503 when the privileged client is not configured", async () => {
