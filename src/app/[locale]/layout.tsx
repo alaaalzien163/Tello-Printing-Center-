@@ -49,10 +49,8 @@ export async function generateMetadata({ params }: LocaleLayoutProps): Promise<M
     }),
     // No global `index, follow` directive: not-found and preview responses
     // must not inherit an indexable robots meta tag.
-    icons: {
-      icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
-      shortcut: "/icon.svg",
-    },
+    // Icons come from the file conventions in `src/app` (`icon.svg` and
+    // `favicon.ico`), so they do not need to be declared here.
   };
 }
 
